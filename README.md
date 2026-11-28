@@ -14,6 +14,134 @@ All people and all skill levels are welcome to join.
 - [2024 Meetings](2024/README.md)
 - [2025 Meetings](2025/README.md)
 
+## 2026.11.28
+
+### Discussion notes
+
+- A Nature report about a purported AI-discovered algorithm for breaking public-key encryption prompted discussion of P versus NP, RSA and elliptic-curve cryptography, and the risk of slow migration to quantum-secure protocols. The group noted that a proof that an efficient algorithm exists would not itself provide a practical algorithm, and polynomial time could still be expensive. Ray shared Apple's WWDC session on quantum-secure cryptography.
+- Peter and Joe shared resources on copyright and AI-generated code. The chat quoted the U.S. Copyright Office's position that prompts alone are insufficient to establish human authorship; the group discussed how the amount and kind of human creative contribution might matter, without settling a bright-line test.
+- Mihaela described an Xcode template compiler she has been building. It takes specifications such as YAML, OpenAPI, or GraphQL and deterministically generates combinations of Swift clients, servers, and platform UIs; an LLM helped implement the compiler, while the generated output does not require an LLM. The group discussed Xcode template and workspace limitations and distribution options.
+- Peter walked through a Codex crash report, using thread names and binary-image entries to identify the Electron/Chromium, Node, and libuv layers beneath the app's AppKit and Core Foundation calls. Missing debug symbols limited how far the stack trace could be resolved. This led to a discussion of Electron's faster cross-platform release cadence versus native app performance and platform fit.
+- Josh's withdrawal demo showed that actors serialize access to state but do not make a multi-step operation atomic across suspension. Two concurrent withdrawals can both pass the balance check, suspend during authorization, then resume and overdraw the account. The open Xcode project currently shows that test failing with both withdrawals successful and a balance of -60.
+
+The reentrant actor operation:
+
+```swift
+actor Account {
+    private(set) var balance = 100
+
+    func withdraw(_ amount: Int) async -> Bool {
+        guard balance >= amount else {
+            return false
+        }
+        await authorizeTransaction()
+        balance -= amount
+        return true
+    }
+
+    private func authorizeTransaction() async {
+        try? await Task.sleep(nanoseconds: 1_000_000)
+    }
+}
+```
+
+The concurrent transaction expectation:
+
+```swift
+async let first = account.withdraw(80)
+async let second = account.withdraw(80)
+let (firstSucceeded, secondSucceeded) = await (first, second)
+let balance = await account.balance
+#expect(firstSucceeded != secondSucceeded)
+#expect(balance == 20)
+```
+
+The reusable async action store:
+
+```swift
+
+actor Store<State: Sendable, Action: Sendable> {
+    typealias Reducer = @Sendable (isolated Store<State, Action>, Action) async -> Void
+    typealias Stream = AsyncStream<Action>
+    var state: State {
+        didSet { update?(state) }
+    }
+    private let reducer: Reducer
+    private let actions: Stream.Continuation
+    private let update: ((State) -> Void)?
+    private var subscription: Task<Void, Never>?
+    init(
+        state: State,
+        subscribe update: ((State) -> Void)? = nil,
+        reducer: @escaping Reducer
+    ) async {
+        self.state = state
+        self.reducer = reducer
+        self.update = update
+        let (output, input) = Stream.makeStream(bufferingPolicy: .unbounded)
+        actions = input
+        subscription = Task { @concurrent [weak self] in
+            for await action in output {
+                guard let self else { return }
+                await reducer(self, action)
+            }
+        }
+    }
+    deinit {
+        actions.finish()
+        subscription?.cancel()
+    }
+    nonisolated func dispatch(_ action: Action) {
+        actions.yield(action)
+    }
+}
+
+nonisolated final class GenericStoreAccount {
+    typealias Action = ReduxAccount.Action
+    private let store: Store<Int, Action>
+    init(amount: Int) async {
+        self.store = await Store(
+            state: amount,
+            reducer: Self.reduce(store:action:)
+        )
+    }
+    func withdraw(_ amount: Int) async -> Bool {
+        await Action.send(withdraw: amount, to: store.dispatch)
+    }
+    private static func reduce(store: isolated Store<Int, Action>, action: Action) async {
+        switch action {
+        case let .withdraw(amount, continuation):
+            guard store.state >= amount else {
+                return continuation.resume(returning: false)
+            }
+            await Self.authorizeTransaction()
+            store.state -= amount
+            return continuation.resume(returning: true)
+        }
+    }
+    @concurrent
+    private static func authorizeTransaction() async {
+        try? await Task.sleep(nanoseconds: 1_000_000)
+    }
+}
+```
+
+- The project compares two ways to serialize transactions: an imperative queue with an in-flight flag, and an `AsyncStream<Action>` consumed one action at a time. The stream version needs non-dropping buffering because every action must run in enqueue order; the imperative version works but takes more bookkeeping. The generic `Store<State, Action>` moves independent state into reusable actors and accepts a reducer isolated to its store. Splitting unrelated state into separate stores allows those transactions to proceed independently.
+- The discussion noted that observers should receive state updates after a reducer finishes, so they do not see intermediate transaction state. The demo's stored subscription task also exposed a lifetime/isolation tradeoff: strongly retaining its actor can create a task-retain cycle, while a weak capture requires hopping back to the actor. The group connected the action/reducer pattern to Redux and TCA and cautioned that neither an `OperationQueue` nor holding a semaphore across `await` prevents async interleaving.
+
+### Links shared
+
+| Preview | Shared by | Link | Description |
+|---|---|---|---|
+| No preview | Josh (Ray reposted) | [Has AI just cracked Internet encryption?](https://www.nature.com/articles/d41586-026-03875-6) | Nature report on a rumored AI-discovered algorithm and its possible implications for public-key cryptography. |
+| No preview | Alex | [Introducing Frostbite](https://architectlabs.com/blog/frostbite) | Describes an AI-designed CPU architecture and its reported performance-per-watt results. |
+| No preview | Peter | [Who owns AI-generated work?](https://ceoeconomy.com/article/who-owns-ai-generated-work-copyright-us-uk-eu) | Overview of copyright approaches to AI-generated material in the US, UK, and EU. |
+| No preview | Joe | [Who Owns the Code?](https://whoownsthecode.com/) | Resource about human authorship and copyright claims for AI-generated code. |
+| No preview | Mihaela | [Jordan Morgan resource](https://x.com/JordanMorgan10/status/2126368672910332126) | Resource Mihaela recommended alongside Jordan Morgan's app-development books. |
+| No preview | Peter | [Small Language Models](https://huggingface.co/blog/jjokah/small-language-model) | Overview of smaller language models and their use on resource-constrained devices. |
+| No preview | Georgi | [OWASP GenAI Security Project](https://genai.owasp.org) | Security guidance and resources for generative AI applications. |
+| No preview | Ray | [Get ahead with quantum-secure cryptography](https://developer.apple.com/videos/play/wwdc2025/314) | WWDC session on quantum attacks and quantum-secure APIs for network and app data. |
+
 ## 2026.11.21
 
 ### Discussion notes
