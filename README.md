@@ -14,6 +14,59 @@ All people and all skill levels are welcome to join.
 - [2024 Meetings](2024/README.md)
 - [2025 Meetings](2025/README.md)
 
+## 2026.12.05
+
+### Discussion notes
+
+- The chat log shows an opening discussion about reports on quantum risks to public-key encryption and the slow transition to post-quantum cryptography. Ray's transcript began about 30 minutes late, so it does not capture that discussion.
+- Josh showed a generic async `Store<State, Action>` actor from AsyncOperators. It processes actions from an `AsyncStream` in FIFO order, applies an isolated reducer, and publishes state after each reduction. The discussion covered `Sendable` state and actions, non-dropping buffering, and how splitting independent state can allow separate stores to make progress independently.
+- Carlyn demonstrated using Pickle as a typed configuration language in a Swift package plugin and for generating an Advent of Code site. The group discussed using Advent of Code to learn Swift APIs and data structures.
+- Josh's Advent of Code Day 1 example scans integers into a frequency dictionary, orders the distinct values by frequency, then multiplies the three most frequent values. The supplied test expects `186276`.
+
+```swift
+let values = sequence(state: Scanner(string: input)) { scanner in
+    scanner.scanInt()
+}
+    .reduce(into: [Int: Int]()) { accumulated, next in
+        accumulated[next, default: 0] += 1
+    }
+let sorted = values.keys.sorted {
+    values[$0, default: 0] > values[$1, default: 0]
+}
+let top3 = sorted[0] * sorted[1] * sorted[2]
+#expect(top3 == 186276)
+```
+
+- The group compared sorting all values with a heap and selection/partition approaches for finding the top three. A heap keeps the work around O(n log n); selection can avoid a full sort and scan in O(n). They suggested benchmarking larger inputs, measuring memory as well as time, and using release builds.
+- Ray shared Ordo One's Benchmark package for microbenchmarks. Josh distinguished that kind of focused measurement from `xctrace`/Instruments traces for finding performance bottlenecks in a running app; large trace exports may need filtering before an agent can analyze them.
+- Josh reviewed a reported Swift compiler miscompilation involving an unused `weak self` capture in a closure. The discussion connected escaping closures and heap allocation with nonescaping closures that may be optimized on the stack, and considered when named functions or function references are clearer than long closures.
+- Josh showed how Swift Charts can use rendered image patterns as categorical marks, and how custom container views can adapt hierarchical data layouts to size classes. He also showed Covalent RPC, which presents remote calls through distributed actor syntax.
+- The closing discussion weighed AI coding agents as tools for learning and repetitive work against the loss of public, searchable answers when developers stop asking questions on forums. Josh recommended asking agents to point to source material such as proposal text and to follow project-specific guidance.
+
+### Links shared
+
+| Preview | Shared by | Link | Description |
+|---|---|---|---|
+| No preview | Josh | [Urgent encryption warning](https://www.axios.com/2026/12/03/tech-giants-join-us-in-urgent-encryption-warning) | Report on technology companies urging preparation for post-quantum cryptography. |
+| No preview | Josh | [Bank post-quantum adoption tracker](https://www.postquantumsecurity.org/trackers/bank-adoption.html) | Tracks banks' adoption of post-quantum cryptography. |
+| No preview | Carlyn | [Bank Encryption Is Not Broken!](https://www.youtube.com/watch?v=1rQEGKjcVEM) | Computerphile video shared during the encryption discussion. |
+| No preview | Josh | [Quantum-secure cryptography on Apple devices](https://support.apple.com/guide/security/quantum-secure-cryptography-apple-devices-secc7c82e533/web) | Apple's security guide for quantum-secure cryptography. |
+| No preview | Ray | [Post-quantum cryptography discussion](https://mas.to/@carnage4life/117731296498556890) | Ray's shared reference from the opening discussion. |
+| No preview | Carlyn | [NSA urges transition to post-quantum cryptography](https://www.schneier.com/blog/archives/2026/12/nsa-urging-transition-to-post-quantum-cryptography.html) | Bruce Schneier's coverage of the transition recommendation. |
+| No preview | Josh | [Cryptography explainer](https://www.youtube.com/watch?v=fStySMllPKg) | Video Josh shared to explain the encryption issue. |
+| No preview | Josh | [AsyncOperators Store.swift](https://github.com/joshuajhomann/AsyncOperators/blob/main/Sources/AsyncOperators/Store.swift) | Generic async store implementation shown in the meeting. |
+| No preview | Ray | [Pickle](https://pkl-lang.org) | Typed configuration language discussed in connection with a Swift package plugin. |
+| No preview | Carlyn | [Advent of Code 2026 project](https://github.com/carlynorama/AdventOfCode2026/) | Carlyn's Swift solutions and project. |
+| No preview | Carlyn | [Advent of Code project site](https://carlynorama.github.io/AdventOfCode2026/) | Generated project site. |
+| No preview | Josh | [Advent of Code 2026, Day 1](https://adventofcode.com/2026/day/1) | Problem used for the scanner and frequency-counting example. |
+| No preview | Carlyn | [Swift Forums Advent of Code thread](https://forums.swift.org/t/advent-of-code-2026/90339) | Swift community discussion of Advent of Code 2026. |
+| No preview | Ray | [Ordo One Benchmark](https://github.com/ordo-one/benchmark) | Swift package for measuring microbenchmark performance. |
+| No preview | Josh | [Parsing xctrace Instruments traces with AI agents](https://www.avanderlee.com/ai-development/xctrace-parse-xcode-instruments-traces-with-ai-agents/) | Article about extracting useful data from performance traces for agent analysis. |
+| No preview | Josh | [A Weak Too Far](https://blog.eternalstorms.at/2026/11/23/a-weak-too-far-debugging-a-swift-miscompilation/) | Investigation of a Swift compiler miscompilation involving `weak self`. |
+| No preview | Josh | [Distinctive patterns for categorical data in Swift Charts](https://nilcoalescing.com/blog/DistinctivePatternsForCategoricalDataInSwiftCharts/) | Swift Charts technique discussed in the meeting. |
+| No preview | Josh | [Custom container views in SwiftUI](https://nilcoalescing.com/blog/CustomContainerViewsInSwiftUI/) | Using custom containers to group data and adapt layouts. |
+| No preview | Josh | [Covalent RPC](https://github.com/elementary-swift/covalent-rpc) | RPC library that uses distributed actor syntax for remote calls. |
+
 ## 2026.11.28
 
 ### Discussion notes
