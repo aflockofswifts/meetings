@@ -14,6 +14,155 @@ All people and all skill levels are welcome to join.
 - [2024 Meetings](2024/README.md)
 - [2025 Meetings](2025/README.md)
 
+## 2026.12.12
+
+### Discussion notes
+
+- Josh reviewed recent AI-assisted research claims in mathematics, biology, and astronomy. The group emphasized that results need published evidence and reproducible methods; Carlyn raised concerns about opaque methods and unverified claims, while Ray shared a video on the curse of dimensionality and the platonic representation hypothesis.
+- Josh shared an open-source, locally runnable bidirectional voice model with an MLX version for macOS. Unlike a speech synthesizer alone, it can listen and speak in real time and be interrupted, which could support hands-free app interfaces.
+- Frank demonstrated a Swift macro that wraps functions with Instruments signposts, records arguments and results as metadata, and marks success or thrown errors. The group discussed enabling the added work only when profiling, and collecting traces from apps or command-line tools; release builds are important for performance measurements.
+- Mihaela compared SwiftUI animation with Core Animation in an animation-heavy app. SwiftUI made interactive animation much simpler to build, while Core Animation let her scale from a handful of characters to dozens. Josh noted that Metal views and shaders can complement SwiftUI for expensive effects, though they require keeping a separate rendering layer in sync.
+- Ray shared shader math resources. The group discussed how pixel shaders evaluate many pixels in parallel, use signed distance functions and ray marching to describe geometry, and differ from ordinary Swift code.
+- Josh revisited the Advent of Code top-three problem. He compared full sorting, a bounded min-heap, and in-place partitioning, then benchmarked the alternatives. Making generic library code `@inlinable` exposed its implementation across the module boundary for specialization and changed the performance results substantially. The discussion then turned to partitioning collections into disjoint ranges, processing those ranges with a task group, and accumulating partial heaps. Swift 6.4 span-based array initialization was used to build range and result arrays with reserved capacity; the parallel version restores result order because task-group results arrive in arbitrary order.
+- Josh's example uses a `Counted` wrapper that orders input values by their frequency, keeps the top three in each range, merges the partial heaps, and multiplies the selected numbers. The test expects `186276`. The group also compared CPU SIMD, Swift concurrency, and GPU compute shaders, and discussed the value of applying these techniques to real workloads.
+
+**Heap-based top-N scan**
+
+```swift
+public extension Sequence where Element: Comparable {
+    @inlinable
+    func maxHeap(count: Int) -> Heap<Element> {
+        var heap = Heap<Element>(prefix(count))
+
+        for element in dropFirst(count) {
+            if heap.min.map({ $0 < element }) ?? false {
+                heap.replaceMin(with: element)
+            }
+        }
+
+        return heap
+    }
+}
+```
+
+**In-place top-N partition**
+
+```swift
+public extension MutableCollection {
+    @inlinable
+    mutating func partition(
+        count: Int,
+        by belongsInSecondPartition: (Element, Element) -> Bool
+    ) {
+        guard self.count > count else { return }
+
+        let firstPartitionIndices = indices.prefix(count)
+
+        func findIndexOfWeakestElement() -> Index {
+            firstPartitionIndices.min { lhs, rhs in
+                belongsInSecondPartition(self[lhs], self[rhs])
+            } ?? startIndex
+        }
+
+        var indexOfWeakestElement = findIndexOfWeakestElement()
+
+        for index in indices.dropFirst(count) {
+            if belongsInSecondPartition(self[indexOfWeakestElement], self[index]) {
+                self.swapAt(indexOfWeakestElement, index)
+                indexOfWeakestElement = findIndexOfWeakestElement()
+            }
+        }
+    }
+}
+```
+
+**Range-based parallel map**
+
+```swift
+public extension Collection where Element: Sendable, Self: Sendable, Index: Sendable {
+    @inlinable
+    func parallelMapByRange<Partial: Sendable, Accumulated: Sendable>(
+        maxConcurrencyCount: Int = .max,
+        transformRange: @escaping @Sendable (Self, Range<Index>) -> Partial,
+        accumulate: @escaping ([Partial], [Range<Index>]) -> Accumulated
+    ) async -> Accumulated {
+        let executorCount = Swift.max(ProcessInfo().processorCount - 1, 1)
+        let groupCount = Swift.max(1, Swift.min(executorCount, maxConcurrencyCount))
+        let ranges = rangesByDividingInToGroups(count: groupCount)
+        let partialResults = await withTaskGroup { group in
+            for (groupIndex, range) in ranges.enumerated() {
+                group.addTask {
+                    (groupIndex, transformRange(self, range))
+                }
+            }
+
+            var lookup = [Int: Partial]()
+            lookup.reserveCapacity(groupCount)
+
+            for await (groupIndex, partial) in group {
+                lookup[groupIndex] = partial
+            }
+
+            return [Partial](capacity: groupCount) { span in
+                (0..<groupCount).forEach { groupIndex in
+                    span.append(lookup[groupIndex]!)
+                }
+            }
+        }
+
+        return accumulate(partialResults, ranges)
+    }
+}
+```
+
+**Top-three product test**
+
+```swift
+@Test func parallelMapByRange() async {
+    let heap = await values
+        .map { Counted(number: $0.0, count: $0.1) }
+        .parallelMapByRange(maxConcurrencyCount: 2) { collection, range in
+            collection[range.lowerBound..<range.upperBound].maxHeap(count: 3)
+        } accumulate: { partialResults, ranges in
+            var results = partialResults.first ?? .init()
+
+            for (heap, _) in zip(partialResults.dropFirst(), ranges.dropFirst()) {
+                for element in heap.unordered {
+                    if results.min.map({ $0 < element }) ?? false {
+                        results.replaceMin(with: element)
+                    }
+                }
+            }
+
+            return consume results
+        }
+
+    let heapTotal = sequence(state: heap) { heap in
+        heap.popMax()?.number
+    }
+        .reduce(into: 1) { $0 *= $1 }
+
+    #expect(heapTotal == 186276)
+}
+```
+
+### Links shared
+
+| Preview | Shared by | Link | Description |
+|---|---|---|---|
+| No preview | Josh | [Introducing GPT-6.3 Astra](https://openai.com/index/introducing-gpt-6-3-astra/) | Model announcement discussed alongside recent AI research and media-generation examples. |
+| No preview | Josh | [Anthropic agent-instruction video](https://www.youtube.com/watch?v=wxKtyHbCT1w) | Video accompanying a discussion of reviewing and simplifying older agent instructions for newer models. |
+| No preview | Josh | [Astra demos](https://www.youtube.com/watch?v=TcFllBLc8F0) | Interactive 3D and browser-based examples discussed in the meeting. |
+| No preview | Josh | [Nano Banana 3](https://blog.google/innovation-and-ai/models-and-research/gemini-models/nano-banana-3/) | Image-generation and editing capabilities discussed in the meeting. |
+| No preview | Josh | [3D hologram demo](https://www.youtube.com/watch?v=l2F8cergIAs) | Example that tracks a viewer's eyes and hinge position to render a perspective-correct 3D effect. |
+| No preview | Ray | [AI and the curse of dimensionality](https://www.youtube.com/watch?v=1bzWdlIgvh8) | Video Ray shared on high-dimensional representations and the platonic representation hypothesis. |
+| No preview | Josh | [Haru](https://github.com/higurashi-ai/Haru) | Local bidirectional voice model with an MLX version for macOS. |
+| No preview | Josh | [SwiftUI at 120 Hz and 5K](https://appleuiinsider.com/issues/120hz-and-5k-on-real-hardware/) | Article Mihaela referenced while discussing animation-heavy apps and Core Animation. |
+| No preview | Mihaela | [Core Animator](https://www.instagram.com/coreanimator/) | Historical Mac and iPad animation app mentioned in the Core Animation discussion. |
+| No preview | Ray | [Shader Math](https://fragcoord.xyz/t/tf1bv2g5) | Shader examples that introduce mathematical concepts at different levels. |
+| No preview | Mihaela | [Shadertoy](https://www.shadertoy.com) | Community examples of pixel shaders discussed during Ray's demo. |
+| No preview | Josh | [Swift sorting algorithms](https://swiftrocks.com/introsort-timsort-swifts-sorting-algorithm) | Sorting algorithm background for the top-N comparison. |
+
 ## 2026.12.05
 
 ### Discussion notes
