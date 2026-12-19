@@ -14,6 +14,264 @@ All people and all skill levels are welcome to join.
 - [2024 Meetings](2024/README.md)
 - [2025 Meetings](2025/README.md)
 
+## 2026.12.19
+
+### Discussion notes
+
+- The group discussed real-time computer-use agents and accessibility. They noted that streaming the full screen continuously can be costly; exposing semantic UI events could let an agent act with less video processing while retaining visual input when needed.
+- Mihaela showed her text editor work: Markdown rendering and export, syntax highlighting, folding and search built with Core Text, Git access, and support for large files. It renders visible text and uses a SQLite index, with folder indexing left as an explicit choice to avoid large background indexes. DispatchIO came up as a possible file-mapping option.
+- Solomon demoed RuleLine, a construction job-site calculator with measurement features that use device sensors. The group discussed its two-screen layout and calculator controls.
+- Josh explained Swift's span-based array initializer as a way to reserve capacity and initialize elements without exposing an escapable unsafe pointer. Output spans can only append and cannot escape their scope, so they track initialized elements while retaining the lower-allocation approach.
+- Josh connected spans to `Iterable`, which supplies borrowing iterators and can vend spans without requiring the copyable, escapable iterator model of `Sequence`. He adapted `Sequence` to `Iterable` with a borrowing-iterator adapter so the top-N heap implementation could be shared.
+- Josh continued the top-three Advent of Code investigation with a heap, in-place partitioning, range-based task groups, a span-based map, and a mutating parallel version. Independent ranges are processed concurrently and their partial heaps are combined. The mutating version shares an unsafe mutable buffer through an `@unchecked Sendable` wrapper; correctness depends on each task mutating a disjoint range. Both tests expect `186276`.
+- Ray shared a post-quantum security article about Vapor. Alex pointed out that Swift server security advisories are posted in a dedicated Swift Forums category and recommended tracking updates and testing dependency changes.
+
+**Code shared by Josh**
+
+**Span-based top-three test**
+
+```swift
+@Test func parallelMapBySpan() async throws {
+    let heap = await values
+        .map { Counted(number: $0.0, count: $0.1) }
+        .parallelMapBySpan(maxConcurrencyCount: 2) { span in
+            span.maxHeap(count: 3)
+        } accumulate: { partialResults in
+            var results = partialResults.first ?? .init()
+
+            for heap in partialResults.dropFirst() {
+                for element in heap.unordered {
+                    if results.min.map({ $0 < element }) ?? false {
+                        results.replaceMin(with: element)
+                    }
+                }
+            }
+
+            return consume results
+        }
+
+    let heapTotal = heap.unordered.lazy.map(\.number).reduce(into: 1) { $0 *= $1 }
+    #expect(heapTotal == 186276)
+}
+```
+
+**Mutating parallel test by range**
+
+```swift
+@Test func uncheckedParallelMutateByRange() async {
+    var contiguousArray = ContiguousArray(values.map { (number: $0.key, count: $0.value) })
+
+    let heapTotal = await contiguousArray.uncheckedParallelMutateByRange(maxConcurrencyCount: 2) { buffer, range in
+        buffer[range].partition(count: 3, by: { $0.count < $1.count })
+    } accumulate: { buffer, ranges in
+        let candidates = ranges.lazy.flatMap { range in
+            buffer[range].prefix(3).map { Counted(number: $0.number, count: $0.count) }
+        }
+
+        let heap = candidates.maxHeap(count: 3)
+        return heap.unordered.lazy.map(\.number).reduce(into: 1) { $0 *= $1 }
+    }
+
+    #expect(heapTotal == 186276)
+}
+```
+
+**Unchecked sendable buffer wrapper**
+
+```swift
+@usableFromInline
+struct UncheckSendable<Wrapped>: @unchecked Sendable {
+    public let wrapped: Wrapped
+
+    public init(wrapped: Wrapped) {
+        self.wrapped = wrapped
+    }
+}
+```
+
+**Parallel mutation over buffer ranges**
+
+```swift
+public extension UnsafeMutableBufferPointer where Element: Sendable {
+    func uncheckedParallelMutateByRange<Accumulated: Sendable>(
+        maxConcurrencyCount: Int = .max,
+        transformRange: @escaping @Sendable (UnsafeMutableBufferPointer<Element>, Range<Int>) -> Void,
+        accumulate: @escaping (UnsafeMutableBufferPointer<Element>, [Range<Int>]) -> Accumulated
+    ) async -> Accumulated {
+        let executorCount = Swift.max(ProcessInfo().processorCount - 1, 1)
+        let groupCount = Swift.max(1, Swift.min(executorCount, maxConcurrencyCount))
+        let ranges = rangesByDividingInToGroups(count: groupCount)
+        let boxedBuffer = UncheckSendable(wrapped: self)
+
+        return await withTaskGroup(of: Void.self) { group in
+            for range in ranges {
+                group.addTask { transformRange(boxedBuffer.wrapped, range) }
+            }
+
+            for await _ in group { }
+            return accumulate(boxedBuffer.wrapped, ranges)
+        }
+    }
+}
+```
+
+**Parallel map over spans**
+
+```swift
+public extension Array where Element: Sendable {
+    @inlinable
+    func parallelMapBySpan<Partial: Sendable, Accumulated: Sendable>(
+        maxConcurrencyCount: Int = .max,
+        transformSpan: @escaping @Sendable (Span<Element>) -> Partial,
+        accumulate: @escaping @Sendable ([Partial]) -> Accumulated
+    ) async -> Accumulated {
+        let executorCount = Swift.max(ProcessInfo().processorCount - 1, 1)
+        let groupCount = Swift.max(1, Swift.min(executorCount, maxConcurrencyCount))
+        let ranges = rangesByDividingInToGroups(count: groupCount)
+        let partialResults = await withTaskGroup { group in
+            for (groupIndex, range) in ranges.enumerated() {
+                group.addTask {
+                    (groupIndex, transformSpan(self.span.extracting(range)))
+                }
+            }
+
+            var lookup = [Int: Partial]()
+            lookup.reserveCapacity(groupCount)
+
+            for await (groupIndex, partial) in group {
+                lookup[groupIndex] = partial
+            }
+
+            return [Partial](capacity: groupCount) { span in
+                for groupIndex in 0..<groupCount {
+                    span.append(lookup[groupIndex]!)
+                }
+            }
+        }
+
+        async let accumulated = accumulate(partialResults)
+        return await accumulated
+    }
+}
+```
+
+**Heap from borrowing spans**
+
+```swift
+public extension Iterable where Self: ~Escapable & ~Copyable, Element: Comparable {
+    @inlinable
+    func maxHeap(count: Int) throws(Failure) -> Heap<Element> {
+        var heap = Heap<Element>()
+        guard count > 0 else { return heap }
+        heap.reserveCapacity(count)
+
+        var iterator = makeBorrowingIterator()
+        while true {
+            let span = try iterator.nextSpan()
+            if span.isEmpty { break }
+
+            for index in 0..<span.count {
+                if heap.count < count {
+                    heap.insert(span[index])
+                } else {
+                    let element = span[index]
+                    if heap.min.map({ $0 < element }) ?? false {
+                        heap.replaceMin(with: element)
+                    }
+                }
+            }
+        }
+
+        return heap
+    }
+}
+```
+
+**Adapter from sequences to iterable**
+
+```swift
+@usableFromInline
+struct IterableAdapter<Wrapped: Sequence>: Iterable {
+    let wrapped: Wrapped
+
+    @usableFromInline
+    init(sequence wrapped: Wrapped) {
+        self.wrapped = wrapped
+    }
+
+    @usableFromInline
+    func makeBorrowingIterator() -> BorrowingIteratorAdapter<Wrapped.Iterator> {
+        BorrowingIteratorAdapter(iterator: wrapped.makeIterator())
+    }
+}
+```
+
+```swift
+public extension Sequence where Element: Comparable {
+    @inlinable
+    func maxHeap(count: Int) -> Heap<Element> {
+        IterableAdapter(sequence: self).maxHeap(count: count)
+    }
+}
+```
+
+**In-place top-N partition**
+
+```swift
+public extension MutableCollection {
+    @inlinable
+    mutating func partition(
+        count: Int,
+        by belongsInSecondPartition: (Element, Element) -> Bool
+    ) {
+        guard self.count > count else { return }
+        let firstPartitionIndices = indices.prefix(count)
+
+        func findIndexOfWeakestElement() -> Index {
+            firstPartitionIndices.min { lhs, rhs in
+                belongsInSecondPartition(self[lhs], self[rhs])
+            } ?? startIndex
+        }
+
+        var indexOfWeakestElement = findIndexOfWeakestElement()
+        for index in indices.dropFirst(count) {
+            if belongsInSecondPartition(self[indexOfWeakestElement], self[index]) {
+                self.swapAt(indexOfWeakestElement, index)
+                indexOfWeakestElement = findIndexOfWeakestElement()
+            }
+        }
+    }
+}
+```
+
+**ContiguousArray parallel mutation adapter**
+
+```swift
+public extension ContiguousArray where Element: Sendable {
+    mutating func uncheckedParallelMutateByRange<Accumulated: Sendable>(
+        maxConcurrencyCount: Int = .max,
+        transformRange: @escaping @Sendable (UnsafeMutableBufferPointer<Element>, Range<Int>) -> Void,
+        accumulate: @escaping @Sendable (UnsafeMutableBufferPointer<Element>, [Range<Int>]) -> Accumulated
+    ) async -> Accumulated {
+        await withUnsafeMutableBufferPointer { $0 }
+            .uncheckedParallelMutateByRange(
+                maxConcurrencyCount: maxConcurrencyCount,
+                transformRange: transformRange,
+                accumulate: accumulate
+            )
+    }
+}
+```
+
+### Links shared
+
+| Preview | Shared by | Link | Description |
+|---|---|---|---|
+| No preview | Chitaranjan | [Freefall](https://github.com/walidboulanouar/freefall) | Open-source project described in the SkyDive computer-use discussion. |
+| No preview | Josh | [DispatchIO](https://developer.apple.com/documentation/dispatch/dispatchio) | Apple API suggested while discussing large-file handling in Mihaela's editor. |
+| No preview | Ray | [Security in Vapor in the Age of AI](https://blog.vapor.codes/posts/security-in-vapor-in-age-of-ai/) | Vapor post about post-quantum security. |
+| No preview | Alex | [Swift server security updates](https://forums.swift.org/c/server/security-updates/) | Swift Forums category for server-side security advisories. |
+
 ## 2026.12.12
 
 ### Discussion notes
